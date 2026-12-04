@@ -152,6 +152,16 @@ def _zig_cc_toolchain_config_impl(ctx):
         enabled = ctx.attr.supports_dynamic_linker,
     )
 
+    # Without supports_pic, Bazel links shared libraries (the default .so of
+    # a cc_library, linkshared binaries) from the same non-PIC objects as
+    # static ones. zig emits PIC by default for linux-gnu but not for
+    # linux-musl, where such links fail with "recompile with -fPIC". With
+    # supports_pic, Bazel compiles .pic.o objects with -fPIC for them.
+    supports_pic = feature(
+        name = "supports_pic",
+        enabled = ctx.attr.supports_dynamic_linker,
+    )
+
     strip_debug_symbols_feature = feature(
         name = "strip_debug_symbols",
         flag_sets = [
@@ -187,6 +197,7 @@ def _zig_cc_toolchain_config_impl(ctx):
         compile_and_link_flags,
         default_linker_flags,
         supports_dynamic_linker,
+        supports_pic,
         strip_debug_symbols_feature,
         soname_feature,
     ] + _compilation_mode_features(ctx)
