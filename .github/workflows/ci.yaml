@@ -66,6 +66,10 @@ jobs:
       - run: tools/bazel test --config=macos_toolchains --@rules_go//go/config:static --@rules_go//go/config:pure //test/c/...
         if: runner.os == 'macOS'
 
+      # zig_config comes from Bazel's repo contents cache in a second output base.
+      - run: ci/repo_contents_cache
+        if: runner.os == 'Linux'
+
       # Windows problems:
       # protoc does not compile due to `-lpthread`.
       - run: ci/lint

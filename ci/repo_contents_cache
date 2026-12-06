@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+
+# Copyright 2023 Uber Technologies, Inc.
+# Licensed under the MIT License
+
+# zig_config is reproducible: a second output base with the same repository
+# cache gets it from Bazel's repo contents cache instead of extracting the zig
+# SDK and compiling zig-wrapper again, and a change to zig-wrapper's source is
+# not served the cached copy.
+
+set -xeuo pipefail
+
+# The repo contents cache came in Bazel 8.3 (.bazelversion pins 8.2.1), and only
+# Bazel 9 turns it on by default, so this test picks a Bazel 8 that has it and
+# names the cache's directory.
+export USE_BAZEL_VERSION=${USE_BAZEL_VERSION:-8.9.0}
+
+cd "$(git rev-parse --show-toplevel)"
+
+tmp=$(mktemp -d)
+trap 'chmod -R u+w "$tmp"; rm -rf "$tmp"' EXIT
+cp -R . "$tmp/ws"
+cd "$tmp/ws"
+
+# fetch NAME: analyze a C test in a fresh output root with the shared repository
+# cache, so that toolchain resolution fetches zig_config; print zig_config's
+# directory in that output base.
+fetch() {
+    local bazel=(tools/bazel "--output_user_root=$tmp/$1")
+    "${bazel[@]}" build --nobuild --repository_cache="$tmp/repo" --repo_contents_cache="$tmp/repo/contents" //test/c/... >&2
+    local base
+    base=$("${bazel[@]}" info output_base)
+    "${bazel[@]}" shutdown >&2
+    compgen -G "$base/external/*toolchains+zig_config"
+}
+
+first=$(fetch a)
+second=$(fetch b)
+
+>&2 echo "--- the second output base gets zig_config from the repo contents cache"
+[[ -L "$second" && "$(readlink "$second")" == "$tmp/repo/contents/"* ]]
+[[ "$(readlink "$first")" == "$(readlink "$second")" ]]
+
+>&2 echo "--- a change to zig-wrapper's source is not served the cached copy"
+echo "// planted change" >> toolchain/zig-wrapper.zig
+third=$(fetch c)
+[[ "$(readlink "$third")" != "$(readlink "$second")" ]]
