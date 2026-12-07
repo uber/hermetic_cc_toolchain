@@ -68,12 +68,19 @@ def toolchains(
         exec_platforms = {},
         extra_exec_compatible_with = [],
         extra_target_compatible_with = [],
-        extra_target_settings = []):
+        extra_target_settings = [],
+        host_os = "",
+        host_arch = ""):
     """
         Download zig toolchain and declare bazel toolchains.
         The platforms are not registered automatically, that should be done by
         the user with register_toolchains() in the WORKSPACE file. See README
         for possible choices.
+
+        host_os and host_arch name the host's platform as repository_ctx.os
+        does. The module extension passes them, so that each zig repository is
+        a function of its attributes and Bazel can keep it in its repo contents
+        cache; when they are empty, each repository reads repository_ctx.os.
     """
 
     if not url_formats:
@@ -98,6 +105,8 @@ def toolchains(
         url_formats = url_formats,
         host_platform_sha256 = host_platform_sha256,
         host_platform_ext = host_platform_ext,
+        host_os = host_os,
+        host_arch = host_arch,
     )
 
     private_repos = ["zig_config"]
@@ -112,6 +121,8 @@ def toolchains(
                 host_platform_ext = host_platform_ext,
                 exec_os = os,
                 exec_arch = arch,
+                host_os = host_os,
+                host_arch = host_arch,
             )
             private_repos.append("zig_config-{}-{}".format(os, arch))
 
@@ -123,8 +134,8 @@ def toolchains(
 def _zig_repository_impl(repository_ctx):
     exec_os = repository_ctx.attr.exec_os
     exec_arch = repository_ctx.attr.exec_arch
-    host_os = repository_ctx.os.name
-    host_arch = repository_ctx.os.arch
+    host_os = repository_ctx.attr.host_os or repository_ctx.os.name
+    host_arch = repository_ctx.attr.host_arch or repository_ctx.os.arch
 
     if exec_os == "HOST":
         exec_os = host_os
@@ -265,14 +276,18 @@ def _zig_repository_impl(repository_ctx):
     for t in _BUILTIN_TOOLS:
         repository_ctx.symlink("tools/zig-wrapper{}".format(exe), "tools/{}{}".format(t, exe))
 
-    urls = [uf.format(**format_vars_exec) for uf in repository_ctx.attr.url_formats]
+    # When the actions run on the host's platform, the SDK that compiled the
+    # wrapper is already in place: extracting the same archive again over it
+    # changes nothing.
+    if exec_platform != host_platform:
+        urls = [uf.format(**format_vars_exec) for uf in repository_ctx.attr.url_formats]
 
-    repository_ctx.download_and_extract(
-        auth = use_netrc(read_user_netrc(repository_ctx), urls, {}),
-        url = urls,
-        stripPrefix = "zig-{zig_platform}-{version}/".format(**format_vars_exec),
-        sha256 = repository_ctx.attr.host_platform_sha256[exec_platform],
-    )
+        repository_ctx.download_and_extract(
+            auth = use_netrc(read_user_netrc(repository_ctx), urls, {}),
+            url = urls,
+            stripPrefix = "zig-{zig_platform}-{version}/".format(**format_vars_exec),
+            sha256 = repository_ctx.attr.host_platform_sha256[exec_platform],
+        )
 
     for target_config in target_structs():
         tool_path = zig_tool_path(exec_os).format(
@@ -280,6 +295,19 @@ def _zig_repository_impl(repository_ctx):
             zigtarget = target_config.zigtarget,
         )
         repository_ctx.symlink("tools/zig-wrapper{}".format(exe), tool_path)
+
+    # With the host's platform given as attributes, as the module extension
+    # gives it, this repository is a function of its attributes, of
+    # HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX (declared in environ) and of the files
+    # it reads through labels: the zig SDK archives, named by their digests, and
+    # zig-wrapper's source. Bazel may then keep it in its repo contents cache
+    # instead of extracting the SDK and compiling zig-wrapper again in every
+    # output base. Without them (WORKSPACE), the host's platform comes from
+    # repository_ctx.os, which Bazel does not track, so the repository is not
+    # declared reproducible.
+    if repository_ctx.attr.host_os and repository_ctx.attr.host_arch and hasattr(repository_ctx, "repo_metadata"):
+        return repository_ctx.repo_metadata(reproducible = True)
+    return None
 
 zig_repository = repository_rule(
     attrs = {
@@ -289,6 +317,8 @@ zig_repository = repository_rule(
         "host_platform_ext": attr.string_dict(),
         "exec_os": attr.string(default = "HOST"),
         "exec_arch": attr.string(default = "HOST"),
+        "host_os": attr.string(doc = "The host's OS, as repository_ctx.os.name gives it; repository_ctx.os's when empty."),
+        "host_arch": attr.string(doc = "The host's CPU, as repository_ctx.os.arch gives it; repository_ctx.os's when empty."),
     },
     environ = ["HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX"],
     implementation = _zig_repository_impl,

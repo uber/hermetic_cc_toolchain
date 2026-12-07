@@ -67,6 +67,8 @@ def _toolchains_impl(mctx):
                 extra_exec_compatible_with = extra_exec_compatible_with,
                 extra_target_compatible_with = extra_target_compatible_with,
                 extra_target_settings = extra_target_settings,
+                host_os = mctx.os.name,
+                host_arch = mctx.os.arch,
             )
 
             root_direct_deps = list(repos.public) if is_non_dev_dependency else []
@@ -90,4 +92,7 @@ toolchains = module_extension(
         "extra_target_compatible_with": _extra_target_compatible_with,
         "extra_target_settings": _extra_target_settings,
     },
+    # The repositories it declares name the host's platform (mctx.os).
+    os_dependent = True,
+    arch_dependent = True,
 )
