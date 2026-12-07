@@ -265,14 +265,17 @@ def _zig_repository_impl(repository_ctx):
     for t in _BUILTIN_TOOLS:
         repository_ctx.symlink("tools/zig-wrapper{}".format(exe), "tools/{}{}".format(t, exe))
 
-    urls = [uf.format(**format_vars_exec) for uf in repository_ctx.attr.url_formats]
+    # The host's archive, extracted above, is the exec platform's archive too when
+    # the two match: extracting it again over itself would only cost time.
+    if exec_platform != host_platform:
+        urls = [uf.format(**format_vars_exec) for uf in repository_ctx.attr.url_formats]
 
-    repository_ctx.download_and_extract(
-        auth = use_netrc(read_user_netrc(repository_ctx), urls, {}),
-        url = urls,
-        stripPrefix = "zig-{zig_platform}-{version}/".format(**format_vars_exec),
-        sha256 = repository_ctx.attr.host_platform_sha256[exec_platform],
-    )
+        repository_ctx.download_and_extract(
+            auth = use_netrc(read_user_netrc(repository_ctx), urls, {}),
+            url = urls,
+            stripPrefix = "zig-{zig_platform}-{version}/".format(**format_vars_exec),
+            sha256 = repository_ctx.attr.host_platform_sha256[exec_platform],
+        )
 
     for target_config in target_structs():
         tool_path = zig_tool_path(exec_os).format(
