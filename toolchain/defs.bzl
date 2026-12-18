@@ -179,7 +179,10 @@ def _zig_repository_impl(repository_ctx):
         )
 
     urls = [uf.format(**format_vars) for uf in repository_ctx.attr.url_formats]
-    repository_ctx.download_and_extract(
+    _download_and_extract(
+        repository_ctx,
+        host_os = host_os,
+        ext = zig_ext,
         auth = use_netrc(read_user_netrc(repository_ctx), urls, {}),
         url = urls,
         stripPrefix = "zig-{zig_platform}-{version}/".format(**format_vars),
@@ -224,7 +227,12 @@ def _zig_repository_impl(repository_ctx):
         _TARGET_MCPU[exec_platform][0],
         "-mcpu={}".format(_TARGET_MCPU[exec_platform][1]),
         "-fstrip",
-        "-OReleaseSafe",
+        # ReleaseSmall instead of ReleaseSafe: the launcher builds in about 1 s
+        # instead of 4.5 s (zig caches its dependencies but not the launcher), runs
+        # as fast, and stays byte-for-byte reproducible. Debug builds faster still,
+        # but zig 0.15's self-hosted x86_64 backend emits a different binary every
+        # time, which would change the remote cache key of every C/C++ action.
+        "-OReleaseSmall",
         "zig-wrapper.zig",
     ]
 
@@ -267,7 +275,10 @@ def _zig_repository_impl(repository_ctx):
 
     urls = [uf.format(**format_vars_exec) for uf in repository_ctx.attr.url_formats]
 
-    repository_ctx.download_and_extract(
+    _download_and_extract(
+        repository_ctx,
+        host_os = host_os,
+        ext = format_vars_exec["_ext"],
         auth = use_netrc(read_user_netrc(repository_ctx), urls, {}),
         url = urls,
         stripPrefix = "zig-{zig_platform}-{version}/".format(**format_vars_exec),
@@ -280,6 +291,37 @@ def _zig_repository_impl(repository_ctx):
             zigtarget = target_config.zigtarget,
         )
         repository_ctx.symlink("tools/zig-wrapper{}".format(exe), tool_path)
+
+def _download_and_extract(repository_ctx, host_os, ext, auth, url, stripPrefix, sha256):
+    """repository_ctx.download_and_extract, but extracts a .tar.xz with the system tar on Linux.
+
+    Bazel's built-in xz decompression is single-threaded Java and takes about 7 s
+    for the linux-x86_64 SDK; GNU tar with xz takes about 4 s. `xz -T0` decompresses
+    multi-block archives in parallel (about 2.5 s for a two-block one) and takes the
+    same time as plain `xz` on single-block ones, such as ziglang.org's.
+
+    macOS and Windows keep Bazel's extraction: the system tar there has not been
+    measured against it. Any failure falls back to Bazel's extraction too.
+    """
+    sh = repository_ctx.which("sh")
+    tar = repository_ctx.which("tar")
+    if host_os != "linux" or ext != "tar.xz" or not sh or not tar:
+        repository_ctx.download_and_extract(auth = auth, url = url, stripPrefix = stripPrefix, sha256 = sha256)
+        return
+
+    archive = "zig-sdk.tar.xz"
+    repository_ctx.download(auth = auth, url = url, output = archive, sha256 = sha256)
+    before = [p.basename for p in repository_ctx.path(".").readdir()]
+    if repository_ctx.which("xz"):
+        cmd = [sh, "-c", 'xz -T0 -dc "$1" | tar --strip-components=1 -xf -', "sh", archive]
+    else:
+        cmd = [tar, "--strip-components=1", "-xf", archive]
+    if repository_ctx.execute(cmd).return_code != 0:
+        for p in repository_ctx.path(".").readdir():
+            if p.basename not in before:
+                repository_ctx.delete(p)
+        repository_ctx.extract(archive, stripPrefix = stripPrefix)
+    repository_ctx.delete(archive)
 
 zig_repository = repository_rule(
     attrs = {
